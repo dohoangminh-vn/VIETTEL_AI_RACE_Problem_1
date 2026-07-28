@@ -1,0 +1,43 @@
+# === Dataset & Large Files ===
+VAI_NVS_DATA_ROUND2.zip
+*.zip
+
+# === Scene data directories ===
+bonsai/
+chair/
+HCM0421/
+HCM0539/
+HCM0540/
+HCM0644/
+HCM0674/
+
+# === Submission outputs ===
+nop_lan_1/
+nop_lan_2/
+temp_submission/
+
+# === Python ===
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+
+# === Jupyter Notebook checkpoints ===
+.ipynb_checkpoints/
+
+# === OS files ===
+Thumbs.db
+.DS_Store
+desktop.ini
+
+# === IDE ===
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# === PDF results (optional - keep for reference) ===
+# Uncomment below to exclude PDFs:
+# *.pdf
