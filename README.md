@@ -1,6 +1,6 @@
 # 🏗️ Viettel AI Race 2026 — BTS Digital Twin (Novel View Synthesis)
 
-[![Score](https://img.shields.io/badge/Best_Score-68.36-orange)]()
+[![Score](https://img.shields.io/badge/Best_Score-68.67-orange)]()
 [![Target](https://img.shields.io/badge/Target-77+-brightgreen)]()
 [![Method](https://img.shields.io/badge/Method-3D_Gaussian_Splatting-blue)](https://github.com/graphdeco-inria/gaussian-splatting)
 
@@ -301,13 +301,15 @@ P[0,2] = (right+left)/(right-left) # Off-center frustum
 | 1 | Nearest neighbor baseline | — | 31.53 | 11.25 | 24.0% | 56.1% |
 | 2 | 3DGS 10K all scenes | 10K | 61.71 | 21.68 | 67.5% | 28.9% |
 | 3 | 3DGS 20K/6K mixed | 20K/6K | 68.10 | 23.29 | 76.7% | 22.2% |
-| 4 | **Hybrid 20K/10K** | 20K/10K | **68.36** | **23.34** | **76.9%** | **21.8%** |
+| 4 | Hybrid 20K/10K (chưa tối ưu riêng HCM) | 20K/10K | 68.36 | 23.34 | 76.9% | 21.8% |
+| 5 | **HCM0421 Tối ưu riêng + Hybrid** | Mixed | **68.67** | **23.54** | **77.4%** | **21.7%** |
 
 ```
 Baseline    ████░░░░░░░░░░░░░░░░  31.53
 10K iter    ████████████░░░░░░░░  61.71  (+30.18)
 20K/6K      █████████████████░░░  68.10  (+6.39)
-20K/10K     █████████████████░░░  68.36  (+0.26)  ← Current
+20K/10K     █████████████████░░░  68.36  (+0.26)
+HCM0421 Opt ██████████████████░░  68.67  (+0.31)  ← Current
 Top 1       ████████████████████  77.73             ← Target
 ```
 
@@ -358,4 +360,4 @@ VIETTEL_AI_RACE/
 
 ---
 
-*Cập nhật: 28/07/2026 · Điểm hiện tại: 68.36 · Mục tiêu: 77+*
+*Cập nhật: 28/07/2026 · Điểm hiện tại: 68.6688 · Mục tiêu: 77+*
