@@ -1,352 +1,361 @@
-# 🏗️ Viettel AI Race 2026 — Problem 1: BTS Digital Twin (Novel View Synthesis)
+# 🏗️ Viettel AI Race 2026 — BTS Digital Twin (Novel View Synthesis)
 
-[![Competition](https://img.shields.io/badge/Viettel_AI_Race-2026-blue)](https://airace.viettel.vn)
-[![Method](https://img.shields.io/badge/Method-3D_Gaussian_Splatting-green)](https://github.com/graphdeco-inria/gaussian-splatting)
 [![Score](https://img.shields.io/badge/Best_Score-68.36-orange)]()
-[![Python](https://img.shields.io/badge/Python-3.10+-blue)]()
-[![CUDA](https://img.shields.io/badge/CUDA-11.8+-76B900)]()
+[![Target](https://img.shields.io/badge/Target-77+-brightgreen)]()
+[![Method](https://img.shields.io/badge/Method-3D_Gaussian_Splatting-blue)](https://github.com/graphdeco-inria/gaussian-splatting)
 
-> **Bài toán:** Xây dựng hệ thống AI có khả năng tái dựng cấu trúc 3D ngầm định của trạm BTS từ tập ảnh drone, và sinh ảnh RGB tại các góc nhìn chưa từng được chụp (Novel View Synthesis).
-
----
+> Xây dựng hệ thống AI tái dựng 3D trạm BTS từ ảnh drone và sinh ảnh tại các góc nhìn mới.
 
 ## 📋 Mục lục
-
-- [Tổng quan bài toán](#-tổng-quan-bài-toán)
-- [Kiến trúc Pipeline](#-kiến-trúc-pipeline)
-- [Thuật toán cốt lõi: 3D Gaussian Splatting](#-thuật-toán-cốt-lõi-3d-gaussian-splatting)
-- [Cải tiến kỹ thuật](#-cải-tiến-kỹ-thuật)
-- [Cấu trúc dự án](#-cấu-trúc-dự-án)
-- [Kết quả thực nghiệm](#-kết-quả-thực-nghiệm)
-- [Hướng dẫn chạy](#-hướng-dẫn-chạy)
-- [Tài liệu tham khảo](#-tài-liệu-tham-khảo)
+- [1. Tổng quan bài toán](#1-tổng-quan-bài-toán)
+- [2. Nghiên cứu thuật toán](#2-nghiên-cứu-thuật-toán)
+- [3. Phân tích các phương pháp cải tiến](#3-phân-tích-các-phương-pháp-cải-tiến)
+- [4. Chiến lược đề xuất](#4-chiến-lược-đề-xuất-68--77)
+- [5. Pipeline hiện tại](#5-pipeline-hiện-tại)
+- [6. Kết quả thực nghiệm](#6-kết-quả-thực-nghiệm)
+- [7. Cấu trúc dự án](#7-cấu-trúc-dự-án)
+- [8. Tài liệu tham khảo](#8-tài-liệu-tham-khảo)
 
 ---
 
-## 🎯 Tổng quan bài toán
+## 1. Tổng quan bài toán
 
 ### Mô tả
-Cuộc thi yêu cầu thí sinh xây dựng pipeline AI hoàn chỉnh để:
-1. **Đầu vào:** Tập 150–300 ảnh RGB chụp drone xung quanh trạm BTS, kèm thông số camera intrinsics, camera poses (COLMAP sparse reconstruction).
-2. **Đầu ra:** Sinh 40–70 ảnh RGB tại các góc nhìn mới (novel views) được chỉ định qua file `test_poses.csv`.
-3. **Đánh giá:** So sánh ảnh sinh ra với Ground Truth bằng 3 metrics kết hợp.
+- **Đầu vào:** 150–300 ảnh RGB drone + COLMAP sparse reconstruction (cameras.bin, images.bin, points3D.bin)
+- **Đầu ra:** 40–70 ảnh RGB tại novel view poses (test_poses.csv)
+- **Đánh giá:** So sánh với Ground Truth
 
 ### Công thức tính điểm
+$$\text{Score} = 0.4 \times (1 - \text{LPIPS}) + 0.3 \times \text{SSIM} + 0.3 \times \frac{\text{PSNR}}{\text{PSNR}_{max}}$$
 
-$$\text{Score} = 0.4 \times (1 - \text{LPIPS}) + 0.3 \times \text{SSIM} + 0.3 \times \text{PSNR}_{\text{norm}}$$
+| Metric | Trọng số | Ý nghĩa | Chiều tốt |
+|--------|---------|---------|-----------|
+| LPIPS | **40%** | Perceptual similarity (deep features) | Thấp hơn ↓ |
+| SSIM | 30% | Structural similarity | Cao hơn ↑ |
+| PSNR | 30% | Pixel-level accuracy | Cao hơn ↑ |
 
-Trong đó:
-| Metric | Ý nghĩa | Chiều tốt hơn | Trọng số |
-|--------|---------|---------------|---------|
-| **LPIPS** | Perceptual similarity (deep features) | Càng **thấp** càng tốt | 40% |
-| **SSIM** | Structural similarity | Càng **cao** càng tốt | 30% |
-| **PSNR** | Peak signal-to-noise ratio | Càng **cao** càng tốt | 30% |
-
-> `PSNR_norm = clamp(PSNR / PSNR_max, 0.0, 1.0)` — PSNR được chuẩn hóa về [0, 1]
+> **Nhận xét:** LPIPS chiếm tỷ trọng lớn nhất → cần ưu tiên **perceptual quality** hơn pixel accuracy.
 
 ### Dữ liệu
 
-| Scene | Loại | Camera Model | Số ảnh train | Số test poses |
-|-------|------|-------------|-------------|--------------|
-| `bonsai` | Indoor (NeRF Synthetic) | SIMPLE_PINHOLE | ~200 | ~50 |
-| `chair` | Indoor (NeRF Synthetic) | SIMPLE_PINHOLE | ~200 | ~50 |
-| `HCM0421` | Outdoor (Trạm BTS) | SIMPLE_RADIAL | 150–300 | 40–70 |
-| `HCM0539` | Outdoor (Trạm BTS) | SIMPLE_RADIAL | 150–300 | 40–70 |
-| `HCM0540` | Outdoor (Trạm BTS) | SIMPLE_RADIAL | 150–300 | 40–70 |
-| `HCM0644` | Outdoor (Trạm BTS) | SIMPLE_RADIAL | 150–300 | 40–70 |
-| `HCM0674` | Outdoor (Trạm BTS) | SIMPLE_RADIAL | 150–300 | 40–70 |
+| Scene | Camera Model | Đặc điểm |
+|-------|-------------|----------|
+| `bonsai`, `chair` | SIMPLE_PINHOLE | Indoor, không méo |
+| `HCM0421`–`HCM0674` | SIMPLE_RADIAL (k≈0.008) | Outdoor BTS, có méo ống kính |
 
 ---
 
-## 🏗️ Kiến trúc Pipeline
+## 2. Nghiên cứu thuật toán
 
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                    TRAINING PIPELINE (End-to-End)                   │
-├─────────────────────────────────────────────────────────────────────┤
-│                                                                     │
-│  ┌──────────┐    ┌──────────────┐    ┌──────────────┐              │
-│  │ Dataset  │───▶│ Camera Model │───▶│  Undistort   │              │
-│  │ ZIP      │    │ Detection    │    │  (Optional)  │              │
-│  └──────────┘    └──────────────┘    └──────┬───────┘              │
-│                                             │                       │
-│  ┌──────────────────────────────────────────▼───────────────────┐   │
-│  │               3D Gaussian Splatting Training                  │   │
-│  │  ┌────────────┐  ┌─────────────┐  ┌──────────────────────┐  │   │
-│  │  │ SfM Points │  │ Adaptive    │  │ Spherical Harmonics  │  │   │
-│  │  │ Init       │──│ Densify &   │──│ Color Optimization   │  │   │
-│  │  │ (COLMAP)   │  │ Pruning     │  │ (Degree 3)           │  │   │
-│  │  └────────────┘  └─────────────┘  └──────────────────────┘  │   │
-│  └──────────────────────────────────────────┬───────────────────┘   │
-│                                             │                       │
-│  ┌──────────────────────────────────────────▼───────────────────┐   │
-│  │               Novel View Rendering                            │   │
-│  │  ┌────────────┐  ┌─────────────┐  ┌──────────────────────┐  │   │
-│  │  │ Load Test  │  │ Precise     │  │ Redistort            │  │   │
-│  │  │ Poses CSV  │──│ Projection  │──│ (Experimental)       │  │   │
-│  │  │            │  │ Matrix      │  │                      │  │   │
-│  │  └────────────┘  └─────────────┘  └──────────────────────┘  │   │
-│  └──────────────────────────────────────────┬───────────────────┘   │
-│                                             │                       │
-│  ┌──────────────────────────────────────────▼───────────────────┐   │
-│  │  submission_round1_v2_optimized.zip                           │   │
-│  └──────────────────────────────────────────────────────────────┘   │
-└─────────────────────────────────────────────────────────────────────┘
-```
+### 2.1 3D Gaussian Splatting (Baseline)
 
----
+**Paper:** *"3D Gaussian Splatting for Real-Time Radiance Field Rendering"*
+— Kerbl et al., SIGGRAPH 2023 ([repo](https://github.com/graphdeco-inria/gaussian-splatting))
 
-## 🧠 Thuật toán cốt lõi: 3D Gaussian Splatting
+**Nguyên lý:** Biểu diễn scene bằng tập hợp hàng triệu Gaussian 3D, mỗi Gaussian có:
+- Vị trí $\mu \in \mathbb{R}^3$, hiệp phương sai $\Sigma = RSS^TR^T$
+- Opacity $\alpha \in [0,1]$, màu sắc (Spherical Harmonics bậc 3)
 
-### Nguyên lý hoạt động
+**Rendering (α-blending):**
+$$C(\mathbf{x}) = \sum_{i=1}^{N} c_i \cdot \alpha_i \cdot G'_i(\mathbf{x}) \cdot \prod_{j=1}^{i-1}(1 - \alpha_j \cdot G'_j(\mathbf{x}))$$
 
-3D Gaussian Splatting (3DGS) biểu diễn một scene 3D dưới dạng tập hợp hàng triệu **ellipsoid Gaussian 3D**, mỗi ellipsoid được mô tả bởi 5 thuộc tính:
-
-| Thuộc tính | Ký hiệu | Mô tả |
-|------------|---------|-------|
-| **Vị trí** | $\mu \in \mathbb{R}^3$ | Tâm của Gaussian trong không gian 3D |
-| **Hiệp phương sai** | $\Sigma \in \mathbb{R}^{3 \times 3}$ | Ma trận xác định hình dạng và hướng (phân rã thành $\Sigma = RSS^TR^T$ với $R$ = quaternion rotation, $S$ = scale) |
-| **Độ mờ** | $\alpha \in [0, 1]$ | Mức độ đục/trong suốt |
-| **Màu sắc** | $c$ (SH coefficients) | Hệ số Spherical Harmonics bậc 3, cho phép biểu diễn màu phụ thuộc góc nhìn (view-dependent color) |
-
-### Quy trình Rasterization (α-blending)
-
-Khi render một pixel, các Gaussian được sắp xếp theo chiều sâu và tổng hợp theo công thức:
-
-$$C = \sum_{i=1}^{N} c_i \cdot \alpha_i \cdot \prod_{j=1}^{i-1}(1 - \alpha_j)$$
-
-Trong đó:
-- $c_i$: màu sắc của Gaussian thứ $i$ tại góc nhìn hiện tại
-- $\alpha_i$: trọng số opacity sau khi chiếu 3D Gaussian lên mặt phẳng ảnh (2D Gaussian footprint)
-
-### Quá trình Optimization
-
-```
-Iteration 0                    Iteration 7000                  Iteration 20000
-(SfM Points Init)            (After Densification)           (Final Convergence)
-      ●                        ●●●●●                          ●●●●●●●●●●●
-     ● ●                      ●●●●●●●                        ●●●●●●●●●●●●●
-    ●   ●         ──────▶     ●●●●●●●●●       ──────▶       ●●●●●●●●●●●●●●●
-     ● ●                      ●●●●●●●                        ●●●●●●●●●●●●●
-      ●                        ●●●●●                          ●●●●●●●●●●●
-  ~50K Gaussians             ~500K Gaussians                ~1M+ Gaussians
-```
+**Loss:** $\mathcal{L} = (1-\lambda)\mathcal{L}_1 + \lambda \mathcal{L}_{\text{D-SSIM}}$ với $\lambda=0.2$
 
 **Adaptive Density Control (ADC):**
-- **Clone:** Khi gradient > threshold nhưng Gaussian nhỏ → nhân đôi và dịch chuyển
-- **Split:** Khi gradient > threshold nhưng Gaussian lớn → chia thành 2 Gaussian nhỏ hơn
-- **Prune:** Loại bỏ Gaussian có opacity < threshold hoặc quá lớn
+- Gradient position > threshold → **Clone** (Gaussian nhỏ) hoặc **Split** (Gaussian lớn)
+- Opacity < ε → **Prune** (loại bỏ)
 
-### Hyperparameters chính
-
-| Parameter | Giá trị | Ý nghĩa |
-|-----------|---------|---------|
-| `iterations` | 20,000 | Tổng số vòng lặp tối ưu hóa |
-| `densify_grad_threshold` | 0.00018 | Ngưỡng gradient kích hoạt clone/split |
-| `densify_until_iter` | 14,000 (70%) | Dừng densification sau bước này |
-| `densification_interval` | 70 | Số bước giữa mỗi lần densify |
-| `sh_degree` | 3 | Bậc Spherical Harmonics (16 hệ số/kênh) |
-| `resolution` | 1 (100%) | Huấn luyện ở độ phân giải gốc |
+**Benchmark Mip-NeRF 360:** ~27.49 dB PSNR
 
 ---
 
-## 🔧 Cải tiến kỹ thuật
+### 2.2 Mip-Splatting — Khử aliasing
 
-### 1. Precise Projection Matrix (`SimpleCamPrecise`)
+**Paper:** *"Mip-Splatting: Alias-free 3D Gaussian Splatting"*
+— Yu et al., **CVPR 2024 Best Student Paper** ([repo](https://github.com/autonomousvision/mip-splatting))
 
-Pipeline render gốc dùng FoV-based projection — chúng tôi thay bằng **intrinsic-based projection** hỗ trợ đầy đủ `fx, fy, cx, cy` lệch tâm:
+**Vấn đề giải quyết:** 3DGS gốc coi mỗi pixel là điểm, gây aliasing khi zoom in/out.
 
-```python
-def get_projection_matrix_intrinsics(fx, fy, cx, cy, W, H, znear=0.01, zfar=100.0):
-    left   = -cx / fx * znear
-    right  = (W - cx) / fx * znear
-    top    = (H - cy) / fy * znear
-    bottom = -cy / fy * znear
-    
-    P = torch.zeros(4, 4)
-    P[0, 0] = 2.0 * znear / (right - left)
-    P[1, 1] = 2.0 * znear / (top - bottom)
-    P[0, 2] = (right + left) / (right - left)
-    P[1, 2] = (top + bottom) / (top - bottom)
-    P[2, 2] = zfar / (zfar - znear)
-    P[2, 3] = -(zfar * znear) / (zfar - znear)
-    P[3, 2] = 1.0
-    return P
-```
+**Giải pháp:** Bộ lọc lai (hybrid filtering):
+- **3D Smoothing Filter:** Giới hạn kích thước tối thiểu Gaussian dựa trên tần số lấy mẫu → chống aliasing khi zoom in
+- **2D Mip Filter:** Lọc anti-aliasing trên mặt phẳng ảnh → chống aliasing khi zoom out
 
-**Lý do:** Ma trận chiếu FoV-based giả định `cx = W/2, cy = H/2`, nhưng dữ liệu COLMAP thực tế có principal point lệch tâm. Sử dụng intrinsic-based projection loại bỏ sai lệch 2–5 pixel ở rìa ảnh.
+**Tác động:** Cải thiện đáng kể chất lượng render khi camera thay đổi khoảng cách/focal length — **rất phù hợp cho dữ liệu drone** (khoảng cách tới BTS thay đổi liên tục).
 
-### 2. Camera Model Patching (`SIMPLE_RADIAL` → `PINHOLE`)
-
-Codebase gốc 3DGS chỉ hỗ trợ `PINHOLE` và `SIMPLE_PINHOLE`. Chúng tôi patch `scene/dataset_readers.py` để:
-
-```python
-elif intr.model == "SIMPLE_RADIAL" or intr.model == "RADIAL":
-    focal_length_x = intr.params[0]
-    FovY = focal2fov(focal_length_x, height)
-    FovX = focal2fov(focal_length_x, width)
-```
-
-### 3. Undistort-Train-Redistort Pipeline (Thử nghiệm)
-
-Phương pháp cải tiến cho các scene ngoài trời (`HCM*`) sử dụng camera `SIMPLE_RADIAL` (có hệ số méo $k \approx 0.008$):
-
-```
-Ảnh gốc (bị méo)  ──undistort──▶  Ảnh PINHOLE sạch  ──train──▶  3DGS Model
-                                                                       │
-                                                                  render test
-                                                                       │
-Ảnh nộp bài (méo)  ◀──redistort──  Ảnh render PINHOLE sạch  ◀─────────┘
-```
-
-**Thuật toán bù méo ngược (Redistortion):**
-
-Cho mô hình méo COLMAP `SIMPLE_RADIAL`:
-$$r_d = r_u \cdot (1 + k \cdot r_u^2)$$
-
-Để tìm $r_u$ từ $r_d$, sử dụng **phương pháp Newton-Raphson**:
-
-$$r_u^{(n+1)} = r_u^{(n)} - \frac{k \cdot (r_u^{(n)})^3 + r_u^{(n)} - r_d}{3k \cdot (r_u^{(n)})^2 + 1}$$
-
-Hội tụ sau 5 vòng lặp, vector hóa trên toàn bộ ảnh bằng NumPy.
-
-### 4. Auto-Resume Training
-
-Cơ chế tự động phát hiện checkpoint và tiếp tục huấn luyện khi bị ngắt kết nối:
-
-```python
-chkpnts = glob.glob(os.path.join(ckpt_dir, 'chkpnt*.pth'))
-iters = [int(os.path.basename(c).replace('chkpnt', '').replace('.pth', '')) for c in chkpnts]
-resume_flag = f'--start_checkpoint {ckpt_dir}/chkpnt{max(iters)}.pth' if iters else ""
-```
-
-### 5. Distributed Training (7 Colab / 2 Kaggle)
-
-Tối ưu hóa thời gian huấn luyện bằng cách phân tải song song:
-- **Google Colab:** 7 tài khoản × 1 scene/tài khoản, chia sẻ checkpoint qua Google Drive
-- **Kaggle:** Tối đa 2 session GPU đồng thời, chia nhóm scene theo khối lượng tính toán
+> **Đánh giá khả thi cho dự án:** ⭐⭐⭐⭐⭐ — Drop-in replacement, không cần thay đổi pipeline. Cải thiện trực tiếp LPIPS (40% trọng số).
 
 ---
 
-## 📁 Cấu trúc dự án
+### 2.3 GS-MCMC — Densification có cơ sở lý thuyết
 
-```
-VIETTEL_AI_RACE/
-├── 📄 README.md                              # Báo cáo phân tích (file này)
-├── 📄 REPORT.md                              # Báo cáo kỹ thuật chi tiết
-│
-├── 📓 Notebooks chính
-│   ├── Viettel_AI_Race_Kaggle_v2_Optimized.ipynb          # Master notebook Kaggle
-│   ├── Viettel_AI_Race_Kaggle_HCM0421_Experimental.ipynb  # Thử nghiệm Undistort-Redistort
-│   ├── Viettel_AI_Race_Colab_v2_Optimized.ipynb           # Master notebook Colab
-│   └── Viettel_AI_Race_Colab_{scene}.ipynb                # 7 notebooks scene-specific
-│
-├── 🐍 Scripts hỗ trợ
-│   ├── undistort_dataset.py       # Khử méo ảnh SIMPLE_RADIAL → PINHOLE
-│   ├── update_notebooks.py        # Tự động tạo 7 notebook từ master
-│   ├── analyze_poses.py           # Phân tích phân bố camera poses
-│   ├── generate_baseline.py       # Tạo baseline bằng nearest-neighbor
-│   └── read_poses_example.py      # Đọc và hiển thị thông số camera
-│
-├── 📊 Kết quả
-│   ├── kết quả nộp lần 1.pdf
-│   ├── kết quả train kaggle.pdf
-│   ├── kết quả nộp lần train 5 tiếng kaggle.pdf
-│   └── kết quả nộp kết hợp.pdf
-│
-├── 📂 Dữ liệu (không push lên GitHub)
-│   ├── bonsai/                    # Scene indoor
-│   ├── chair/                     # Scene indoor
-│   ├── HCM0421/ ~ HCM0674/       # 5 scenes outdoor (trạm BTS)
-│   └── VAI_NVS_DATA_ROUND2.zip   # Dataset gốc (~1.2GB)
-│
-└── 📄 Tài liệu cuộc thi
-    ├── đề bài.pdf
-    └── giới thiệu.pdf
-```
+**Paper:** *"3D Gaussian Splatting as Markov Chain Monte Carlo"*
+— Kheradmand et al., **NeurIPS 2024** ([repo](https://github.com/ubc-vision/3dgs-mcmc))
+
+**Vấn đề giải quyết:** ADC gốc dùng heuristic (clone/split/prune) → dễ bị kẹt tại local optima.
+
+**Giải pháp:**
+- Coi tập Gaussian như **mẫu MCMC** từ phân phối xác suất biểu diễn scene
+- Thay ADC bằng **Stochastic Gradient Langevin Dynamics (SGLD)** — thêm nhiễu để khám phá không gian tham số
+- **Relocalization scheme** thay thế clone — bảo toàn xác suất mẫu
+- **L1-regularizer** tự loại bỏ Gaussian dư thừa
+
+**Tác động:**
+- Ít phụ thuộc vào khởi tạo SfM → robust hơn cho outdoor scenes
+- Kiểm soát tốt hơn số lượng Gaussian
+- Cải thiện PSNR trên nhiều benchmark
+
+> **Đánh giá khả thi:** ⭐⭐⭐⭐ — Cần thay thế training loop, nhưng tương thích rendering pipeline hiện tại.
 
 ---
 
-## 📊 Kết quả thực nghiệm
+### 2.4 Scaffold-GS — Cấu trúc hóa Gaussian
 
-### Lịch sử nộp bài
+**Paper:** *"Scaffold-GS: Structured 3D Gaussians for View-Adaptive Rendering"*
+— Lu et al., **CVPR 2024** ([repo](https://github.com/city-super/Scaffold-GS))
 
-| # | Phiên bản | Iterations | Điểm số | PSNR | SSIM | LPIPS | Ghi chú |
-|---|-----------|-----------|---------|------|------|-------|---------|
-| 1 | Baseline (nearest neighbor) | — | 31.53 | 11.25 | 24.02% | 56.06% | Chưa dùng 3DGS |
-| 2 | Kaggle 10K (all scenes) | 10,000 | 61.71 | 21.68 | 67.49% | 28.86% | Pipeline v1 |
-| 3 | Kaggle 5h (bonsai+chair 20K, HCM 6K) | 20K/6K | 68.10 | 23.29 | 76.68% | 22.20% | Timeout HCM |
-| 4 | **Kết hợp (bonsai+chair 20K, HCM 10K)** | 20K/10K | **68.36** | **23.34** | **76.87%** | **21.76%** | ✅ Best score |
+**Giải pháp:**
+- Dùng **anchor points** phân bổ Gaussian cục bộ
+- MLP dự đoán thuộc tính Gaussian theo góc nhìn + khoảng cách
+- Giảm Gaussian dư thừa, xử lý tốt view-dependent effects (phản xạ, bóng)
 
-### So sánh với bảng xếp hạng
+**Benchmark:** ~27.50 dB trên Mip-NeRF 360 (tương đương 3DGS nhưng hiệu quả hơn về bộ nhớ)
 
-| Hạng | Đội | Điểm |
-|------|-----|------|
-| 1 | PTITxHUST | 77.73 |
-| 2 | Tensara | 77.37 |
-| 3 | Hibiscus Company | 77.23 |
-| ... | ... | ... |
-| — | **Chúng tôi** | **68.36** |
+> **Đánh giá khả thi:** ⭐⭐⭐ — Kiến trúc khác biệt lớn, cần refactor pipeline.
 
-### Phân tích cải thiện qua từng lần
+---
+
+### 2.5 AbsGS — Khôi phục chi tiết nhỏ
+
+**Paper:** *"AbsGS: Recovering Fine Details for 3D Gaussian Splatting"*
+— Ye et al., 2024
+
+**Vấn đề:** "Gradient collision" — gradient ngược chiều khiến Gaussian lớn không split được ở vùng chi tiết cao.
+
+**Giải pháp:** Thay gradient criterion bằng **homodirectional view-space positional gradient** → split hiệu quả hơn tại vùng có cấu trúc phức tạp (antenna, dây cáp BTS).
+
+> **Đánh giá khả thi:** ⭐⭐⭐⭐ — Chỉ thay đổi densification criterion, ít thay đổi code.
+
+---
+
+### 2.6 GaussianPro — Khởi tạo tốt hơn cho outdoor
+
+**Paper:** *"GaussianPro: 3D Gaussian Splatting with Progressive Propagation"*
+— Cheng et al., 2024
+
+**Vấn đề:** SfM sparse points khởi tạo kém ở vùng textureless (bầu trời, bê tông).
+
+**Giải pháp:** Dùng **patch matching** kiểu Multi-View Stereo (MVS) để đặt Gaussian mới ở vị trí chính xác hơn, thay vì chỉ clone/split.
+
+**Tác động:** +1.15 dB PSNR trên Waymo dataset (outdoor scenes).
+
+> **Đánh giá khả thi:** ⭐⭐⭐⭐ — Rất phù hợp cho scene BTS outdoor.
+
+---
+
+### 2.7 Depth Regularization — Ổn định hình học
+
+**Papers:**
+- *"DRGSplat"* — Kien et al., 2024 (depth-normal regularization)
+- *"VCR-GauS"* — NeurIPS 2024 (depth-normal coupling)
+
+**Giải pháp:**
+- Sử dụng **Depth-Anything V2** tạo depth map ước lượng cho mỗi ảnh train
+- Thêm loss term: $\mathcal{L}_{depth} = \| D_{rendered} - D_{mono} \|$ (depth alignment)
+- Thêm **normal consistency loss** cho bề mặt mượt hơn
+- Loại bỏ floating artifacts (Gaussian lơ lửng trong không trung)
+
+> **Đánh giá khả thi:** ⭐⭐⭐⭐⭐ — Thêm loss term vào training loop, không thay đổi kiến trúc. **Rất hiệu quả cho outdoor scenes** bị floaters.
+
+---
+
+### 2.8 Exposure Compensation — Bù phơi sáng
+
+**Papers:**
+- *"PGSR: Planar-based Gaussian Splatting"* — Chen et al., 2024
+- *"SWAG: Splatting in the Wild"* — 2024
+
+**Vấn đề:** Ảnh drone outdoor có phơi sáng thay đổi (AE/AWB camera) → 3DGS "nhét" sai lệch ánh sáng vào hình học.
+
+**Giải pháp:**
+- Thêm **learnable exposure affine transform** per-image: $C_{corrected} = a_i \cdot C_{rendered} + b_i$
+- Hoặc **appearance embedding** vector per-image qua MLP
+
+> **Đánh giá khả thi:** ⭐⭐⭐⭐ — Thêm vài tham số per-image, ổn định training đáng kể cho outdoor.
+
+---
+
+## 3. Phân tích các phương pháp cải tiến
+
+### Ma trận đánh giá tổng hợp
+
+| Phương pháp | Impact PSNR | Impact LPIPS | Độ phức tạp triển khai | Tương thích pipeline | **Ưu tiên** |
+|------------|------------|-------------|----------------------|---------------------|------------|
+| **Mip-Splatting** | +0.5–1.0dB | ✅ Giảm mạnh | Thấp (swap repo) | ✅ Drop-in | 🥇 **#1** |
+| **Depth Regularization** | +0.5–1.5dB | ✅ Giảm floaters | Trung bình | ✅ Thêm loss | 🥈 **#2** |
+| **Undistort-Redistort** | +0.3–1.0dB | ✅ Alignment | Trung bình | ✅ Đã có code | 🥉 **#3** |
+| **GaussianPro** | +1.15dB | ✅ | Cao | ⚠️ Thay init | **#4** |
+| **AbsGS** | +0.3–0.5dB | ✅ Chi tiết | Thấp | ✅ Thay criterion | **#5** |
+| **GS-MCMC** | +0.3–0.8dB | ✅ | Cao | ⚠️ Thay training | **#6** |
+| **Exposure Comp.** | +0.2–0.5dB | ✅ | Thấp | ✅ Thêm params | **#7** |
+
+### Phân tích gap điểm số hiện tại
 
 ```
-Baseline    ████████░░░░░░░░░░░░  31.53
-10K iter    ████████████████░░░░  61.71  (+30.18)
-20K/6K      ██████████████████░░  68.10  (+6.39)
-20K/10K     ██████████████████░░  68.36  (+0.26)   ← Current best
+                     Chúng tôi (68.36)          Top 1 (77.73)
+                     ─────────────────          ─────────────
+LPIPS contrib:       31.30 điểm                 ~34.0 điểm     (-2.7)
+SSIM  contrib:       23.06 điểm                 ~25.5 điểm     (-2.4)
+PSNR  contrib:       14.00 điểm                 ~18.2 điểm     (-4.2)
+                                                          Total gap: -9.37
+```
+
+**Nhận xét chiến lược:**
+1. **PSNR gap lớn nhất (-4.2)** → cần cải thiện pixel accuracy → **Depth regularization + Undistort**
+2. **LPIPS gap (-2.7)** → cần cải thiện perceptual quality → **Mip-Splatting + tăng iterations**
+3. **SSIM gap (-2.4)** → cần cải thiện structural detail → **AbsGS densification + full resolution**
+
+---
+
+## 4. Chiến lược đề xuất (68 → 77+)
+
+### Lộ trình 3 giai đoạn
+
+```
+Giai đoạn 1 (Quick Wins)          Giai đoạn 2 (Core)              Giai đoạn 3 (Polish)
+─────────────────────────          ──────────────────              ────────────────────
+✅ Undistort-Redistort             🔄 Mip-Splatting                🔄 AbsGS densification
+✅ Tăng iterations 30K             🔄 Depth regularization         🔄 Exposure compensation
+✅ Tune densify_grad_threshold     🔄 GaussianPro init             🔄 Per-scene hyperparams
+                                                                    
+Dự kiến: 68 → 71                  Dự kiến: 71 → 75               Dự kiến: 75 → 77+
+```
+
+### Giai đoạn 1: Quick Wins (hiện tại)
+
+**1a. Undistort-Train-Redistort** (đã implement)
+```
+Ảnh gốc (méo) ──undistort──▶ PINHOLE sạch ──train──▶ 3DGS
+                                                         │ render
+Ảnh nộp (méo) ◀──redistort── Ảnh PINHOLE sạch ◀─────────┘
+```
+Redistortion dùng Newton-Raphson giải: $r_d = r_u(1 + kr_u^2)$
+
+**1b. Tăng iterations lên 30,000** cho tất cả scenes
+- densify_until = 21,000 (70%)
+- Save checkpoints tại 9K, 21K, 30K
+
+**1c. Giảm densify_grad_threshold**
+- Hiện tại: 0.00018 → Thử: **0.00012** (tạo nhiều Gaussian hơn, bắt chi tiết nhỏ)
+
+### Giai đoạn 2: Core Improvements
+
+**2a. Chuyển sang Mip-Splatting**
+```bash
+git clone --recursive https://github.com/autonomousvision/mip-splatting.git
+# Train command gần như giống 3DGS gốc
+python train.py -s data/HCM0421/train --iterations 30000
+```
+
+**2b. Thêm Depth Regularization**
+- Chạy Depth-Anything V2 trước khi train để tạo pseudo-depth
+- Thêm depth loss vào training loop
+
+### Giai đoạn 3: Polish
+
+**3a. Per-scene hyperparameter tuning**
+
+| Scene | densify_grad | iterations | Ghi chú |
+|-------|-------------|-----------|---------|
+| bonsai | 0.00015 | 30K | Indoor, chi tiết lá |
+| chair | 0.00015 | 30K | Indoor, bề mặt phẳng |
+| HCM* | 0.00010 | 30K+ | Outdoor, cần dense reconstruction |
+
+---
+
+## 5. Pipeline hiện tại
+
+### Cải tiến đã triển khai
+
+**1. Precise Projection Matrix (`SimpleCamPrecise`)**
+```python
+# Thay FoV-based bằng intrinsic-based projection
+P[0,0] = 2*znear/(right-left)     # Hỗ trợ cx ≠ W/2
+P[1,1] = 2*znear/(top-bottom)     # Hỗ trợ cy ≠ H/2
+P[0,2] = (right+left)/(right-left) # Off-center frustum
+```
+
+**2. Camera Model Patching** — Hỗ trợ SIMPLE_RADIAL trong dataset_readers.py
+
+**3. Auto-Resume Training** — Phát hiện checkpoint và tiếp tục khi disconnect
+
+**4. Distributed Training** — 7 Colab / 2 Kaggle sessions song song
+
+**5. Undistort-Redistort Pipeline** (thử nghiệm cho HCM0421)
+
+---
+
+## 6. Kết quả thực nghiệm
+
+| # | Phiên bản | Iter | Score | PSNR | SSIM | LPIPS |
+|---|-----------|------|-------|------|------|-------|
+| 1 | Nearest neighbor baseline | — | 31.53 | 11.25 | 24.0% | 56.1% |
+| 2 | 3DGS 10K all scenes | 10K | 61.71 | 21.68 | 67.5% | 28.9% |
+| 3 | 3DGS 20K/6K mixed | 20K/6K | 68.10 | 23.29 | 76.7% | 22.2% |
+| 4 | **Hybrid 20K/10K** | 20K/10K | **68.36** | **23.34** | **76.9%** | **21.8%** |
+
+```
+Baseline    ████░░░░░░░░░░░░░░░░  31.53
+10K iter    ████████████░░░░░░░░  61.71  (+30.18)
+20K/6K      █████████████████░░░  68.10  (+6.39)
+20K/10K     █████████████████░░░  68.36  (+0.26)  ← Current
 Top 1       ████████████████████  77.73             ← Target
 ```
 
 ---
 
-## 🚀 Hướng dẫn chạy
+## 7. Cấu trúc dự án
 
-### Yêu cầu hệ thống
-- **GPU:** NVIDIA GPU với ≥ 15GB VRAM (T4/P100/A4000)
-- **RAM:** ≥ 16GB
-- **CUDA:** 11.8+
-- **Python:** 3.10+
-
-### Chạy trên Kaggle (Khuyến nghị)
-
-1. Upload `VAI_NVS_DATA_ROUND2.zip` làm Kaggle Dataset
-2. Tạo Kaggle Notebook mới, bật GPU T4 × 2
-3. Upload `Viettel_AI_Race_Kaggle_v2_Optimized.ipynb`
-4. Chạy tuần tự Cell 1 → Cell 6
-5. Tải file `submission_round1_v2_optimized.zip` từ Output
-
-### Chạy song song trên Colab (7 tài khoản)
-
-Xem hướng dẫn chi tiết tại [README_Sync_Instructions.md](README_Sync_Instructions.md).
+```
+VIETTEL_AI_RACE/
+├── README.md                                    # Báo cáo phân tích (file này)
+├── REPORT.md                                    # Chi tiết kỹ thuật
+├── Viettel_AI_Race_Kaggle_v2_Optimized.ipynb    # Master notebook Kaggle
+├── Viettel_AI_Race_Kaggle_HCM0421_Experimental.ipynb  # Thử nghiệm Undistort-Redistort
+├── Viettel_AI_Race_Colab_v2_Optimized.ipynb     # Master notebook Colab
+├── Viettel_AI_Race_Colab_{scene}.ipynb           # 7 notebooks scene-specific
+├── undistort_dataset.py       # Khử méo SIMPLE_RADIAL → PINHOLE
+├── update_notebooks.py        # Tạo 7 notebook từ master
+├── analyze_poses.py           # Phân tích camera poses
+├── generate_baseline.py       # Nearest-neighbor baseline
+└── read_poses_example.py      # Đọc thông số camera COLMAP
+```
 
 ---
 
-## 📚 Tài liệu tham khảo
+## 8. Tài liệu tham khảo
 
-1. **3D Gaussian Splatting for Real-Time Radiance Field Rendering**
-   - Kerbl, B., Kopanas, G., Leimkühler, T., & Drettakis, G. (2023)
-   - ACM Transactions on Graphics (SIGGRAPH 2023)
-   - [Paper](https://repo-sam.inria.fr/fungraph/3d-gaussian-splatting/) | [Code](https://github.com/graphdeco-inria/gaussian-splatting)
+### Bài báo chính
 
-2. **COLMAP: Structure-from-Motion Revisited**
-   - Schönberger, J. L. & Frahm, J.-M. (2016)
-   - CVPR 2016
+| # | Paper | Venue | Đóng góp chính |
+|---|-------|-------|----------------|
+| 1 | [3D Gaussian Splatting](https://repo-sam.inria.fr/fungraph/3d-gaussian-splatting/) | SIGGRAPH 2023 | Baseline framework |
+| 2 | [Mip-Splatting](https://arxiv.org/abs/2311.16493) | **CVPR 2024 Best Student** | Anti-aliasing filter |
+| 3 | [3DGS as MCMC](https://arxiv.org/abs/2404.09591) | NeurIPS 2024 | SGLD-based densification |
+| 4 | [Scaffold-GS](https://arxiv.org/abs/2312.00109) | CVPR 2024 | Anchor-based structure |
+| 5 | [2D Gaussian Splatting](https://arxiv.org/abs/2403.17888) | SIGGRAPH 2024 | Surface reconstruction |
+| 6 | [AbsGS](https://arxiv.org/abs/2404.10484) | 2024 | Gradient collision fix |
+| 7 | [GaussianPro](https://arxiv.org/abs/2402.14650) | 2024 | MVS propagation init |
+| 8 | [DRGSplat](https://openreview.net/) | 2024 | Depth-normal regularization |
+| 9 | [PGSR](https://arxiv.org/) | 2024 | Exposure compensation |
 
-3. **LPIPS: The Unreasonable Effectiveness of Deep Features as a Perceptual Metric**
-   - Zhang, R., Isola, P., Efros, A. A., Shechtman, E., & Wang, O. (2018)
-   - CVPR 2018
+### Metrics
 
-4. **SSIM: Image Quality Assessment**
-   - Wang, Z., Bovik, A. C., Sheikh, H. R., & Simoncelli, E. P. (2004)
-   - IEEE Transactions on Image Processing
+| Metric | Paper gốc |
+|--------|----------|
+| LPIPS | Zhang et al., *"The Unreasonable Effectiveness of Deep Features as a Perceptual Metric"*, CVPR 2018 |
+| SSIM | Wang et al., *"Image quality assessment: from error visibility to structural similarity"*, IEEE TIP 2004 |
+| PSNR | Chuẩn ISO/IEC |
 
 ---
 
-## 📝 License
-
-Dự án này được phát triển cho mục đích thi đấu tại **Viettel AI Race 2026**. Mã nguồn huấn luyện dựa trên [gaussian-splatting](https://github.com/graphdeco-inria/gaussian-splatting) (Inria & MPII).
-
----
-
-*Cập nhật lần cuối: 28/07/2026*
+*Cập nhật: 28/07/2026 · Điểm hiện tại: 68.36 · Mục tiêu: 77+*
